@@ -170,6 +170,24 @@ class TestCollectionHybridSearch:
             if doc:
                 assert forbidden_phrase not in doc.lower()
 
+    def test_hybrid_search_full_text_with_percent(self, db_client):
+        collection_name = f"test_hybrid_search_percent_{uuid.uuid4().hex}"
+        collection, _ = self._create_test_collection(db_client, collection_name, dimension=3)
+        document = "Turbine efficiency improved by 5% on average"
+
+        try:
+            collection.add(ids=["percent-document"], embeddings=[[1.0, 2.0, 3.0]], documents=[document])
+            results = collection.hybrid_search(
+                query={"where_document": {"$contains": document}},
+                n_results=3,
+                include=["documents"],
+            )
+
+            assert results["ids"] == [["percent-document"]]
+            assert results["documents"] == [[document]]
+        finally:
+            db_client.delete_collection(collection_name)
+
     def test_hybrid_search_vector_only(self, db_client):
         """
         Test hybrid_search with only vector search (knn).
