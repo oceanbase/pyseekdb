@@ -3849,7 +3849,7 @@ class BaseClient(BaseConnection, AdminAPI):
         Args:
             conn: Database connection
             sql: SQL query string
-            params: Query parameters
+            params: Query parameters, or an empty list for a complete SQL statement
             use_context_manager: Whether to use context manager for cursor (default: True)
 
         Returns:
@@ -3857,10 +3857,12 @@ class BaseClient(BaseConnection, AdminAPI):
         """
         if os.environ.get("PYSEEKDB_PRINT_SQL", "").lower() in ("1", "true", "yes"):
             print(f"[pyseekdb SQL] {sql}  -- params={params}", flush=True)
+        # PyMySQL interpolates percent placeholders even when given an empty list.
+        bind_args = params or None
         try:
             if use_context_manager:
                 with conn.cursor() as cursor:
-                    cursor.execute(sql, params)
+                    cursor.execute(sql, bind_args)
                     if not self._should_fetch_results(cursor, sql):
                         return []
                     rows = cursor.fetchall()
@@ -3871,7 +3873,7 @@ class BaseClient(BaseConnection, AdminAPI):
                     return normalized_rows
             cursor = conn.cursor()
             try:
-                cursor.execute(sql, params)
+                cursor.execute(sql, bind_args)
                 if not self._should_fetch_results(cursor, sql):
                     return []
                 rows = cursor.fetchall()
