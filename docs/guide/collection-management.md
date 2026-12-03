@@ -190,3 +190,25 @@ if collection.embedding_function is not None:
     print(f"Collection uses embedding function: {collection.embedding_function}")
     print(f"Embedding dimension: {collection.embedding_function.dimension}")
 ```
+
+## 3.6 Optional Fulltext Index Management
+
+Every collection is created with a fulltext index by default. Collections that never run full-text search can opt out and add the index later:
+
+```python
+from pyseekdb import Schema, FulltextIndexConfig
+
+# No fulltext index: nothing is maintained for `document`
+collection = client.create_collection(
+    name="my_collection",
+    schema=Schema(fulltext_index=False),
+)
+
+# Add the fulltext index when it is needed (choose the parser as usual)
+collection.create_fulltext_index(FulltextIndexConfig(analyzer="space"))
+
+# Remove it again
+collection.drop_fulltext_index()
+```
+
+**Note:** seekdb only creates a fulltext index on an existing table when the server parameter `_ENABLE_ADD_FULLTEXT_INDEX_TO_EXISTING_TABLE` is enabled. Collections created without a fulltext index cannot run `hybrid_search` over the document column until `create_fulltext_index()` succeeds. Index management is not supported for namespace-enabled collections.
