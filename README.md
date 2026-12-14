@@ -30,6 +30,10 @@ uv add pyseekdb
 
 ## Quick Start
 
+We recommend embedded mode (`pyseekdb.Client(path=...)`) for local database
+access from a single Python process. For concurrent access to the same database
+from multiple processes, we recommend server mode (`pyseekdb.Client(host=..., port=...)`).
+
 ```python
 import pyseekdb
 
