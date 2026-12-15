@@ -34,8 +34,18 @@ We recommend embedded mode (`pyseekdb.Client(path=...)`) for local database
 access from a single Python process. For concurrent access to the same database
 from multiple processes, we recommend server mode (`pyseekdb.Client(host=..., port=...)`).
 
+`Client` connects to an existing database; it does not create one. A fresh
+embedded instance includes the `test` database but not `demo`, so create `demo`
+with `AdminClient` first. `create_database` is idempotent, so this setup can be
+rerun safely.
+
 ```python
 import pyseekdb
+
+# Create `demo` before the collection client connects to it.
+admin = pyseekdb.AdminClient(path="./seekdb.db")
+admin.create_database("demo")
+admin.close()
 
 client = pyseekdb.Client(path="./seekdb.db", database="demo")
 collection = client.get_or_create_collection("my_collection")

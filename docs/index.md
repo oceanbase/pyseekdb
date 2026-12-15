@@ -28,6 +28,7 @@ Embedded Mode
 ```python
 import pyseekdb
 
+# A fresh embedded store includes the `test` database.
 client = pyseekdb.Client(path="./seekdb.db", database="test")
 collection = client.get_or_create_collection("my_collection")
 ```
