@@ -15,18 +15,36 @@ import pyseekdb
 admin = pyseekdb.AdminClient(path="./seekdb.db")
 admin.create_database("demo")
 admin.close()
+```
 
-# Create embedded client with explicit path
+Create an embedded client with an explicit path:
+
+```python
+import pyseekdb
+
 client = pyseekdb.Client(
     path="./seekdb.db",    # Path to seekdb data directory
     database="demo"        # Existing database name
 )
 
-# Create embedded client with default path (current working directory)
-# If path is not provided, uses seekdb.db in the current process working directory
+# ... use the client ...
+
+client.close()
+```
+
+Or omit `path` to use `./seekdb.db` in the current working directory. Create
+`demo` in that store first, as shown above:
+
+```python
+import pyseekdb
+
 client = pyseekdb.Client(
     database="demo"        # Existing database name (path defaults to current working directory/seekdb.db)
 )
+
+# ... use the client ...
+
+client.close()
 ```
 
 ## 1.2 Remote Server Client

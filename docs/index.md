@@ -31,6 +31,7 @@ import pyseekdb
 # A fresh embedded store includes the `test` database.
 client = pyseekdb.Client(path="./seekdb.db", database="test")
 collection = client.get_or_create_collection("my_collection")
+client.close()
 ```
 
 Remote Server Mode
@@ -47,6 +48,7 @@ client = pyseekdb.Client(
     password="pass"
 )
 collection = client.get_or_create_collection("my_collection")
+client.close()
 ```
 
 Admin Client
@@ -57,6 +59,7 @@ import pyseekdb
 admin = pyseekdb.AdminClient(path="./seekdb.db")
 admin.create_database("new_db")
 databases = admin.list_databases()
+admin.close()
 ```
 
 ```{toctree}
