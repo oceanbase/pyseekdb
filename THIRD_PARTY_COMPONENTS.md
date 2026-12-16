@@ -11,7 +11,7 @@ must use the license texts of the versions they actually resolve.
 | pylibseekdb | `pylibseekdb (linux, macOS arm64)` | 1.3.0 | https://github.com/oceanbase/seekdb-bindings | Apache-2.0 | `none in 1.3.0; pylibseekdb/licenses/ and pylibseekdb-<version>.dist-info/licenses/ in >=1.4.1` |
 | PyMySQL | `pymysql>=1.1.1` | 1.1.2 | https://github.com/PyMySQL/PyMySQL | MIT | `pymysql-<version>.dist-info/licenses/LICENSE` |
 | MNN | `MNN>=3.6.1` | 3.6.1 | https://github.com/alibaba/MNN | BSD-3-Clause (declared in the PyPI metadata) | `no license file in the 3.6.1 wheel; upstream https://github.com/alibaba/MNN/blob/master/LICENSE` |
-| tokenizers | `tokenizers>=0.15.0` | 0.22.2 | https://github.com/huggingface/tokenizers | Apache-2.0 | `no license file in the 0.22.2 wheel; upstream https://github.com/huggingface/tokenizers/blob/main/LICENSE` |
+| tokenizers | `tokenizers>=0.15.0,<0.24` | 0.22.2 | https://github.com/huggingface/tokenizers | Apache-2.0 | `no license file in the 0.22.2 wheel; upstream https://github.com/huggingface/tokenizers/blob/main/LICENSE` |
 | httpx | `httpx` | 0.28.1 | https://github.com/encode/httpx | BSD-3-Clause | `httpx-<version>.dist-info/licenses/LICENSE.md` |
 | tqdm | `tqdm` | 4.67.1 | https://github.com/tqdm/tqdm | MPL-2.0 AND MIT | `tqdm-<version>.dist-info/LICENCE` |
 | tenacity | `tenacity` | 9.1.2 | https://github.com/jd/tenacity | Apache-2.0 | `tenacity-<version>.dist-info/licenses/LICENSE` |

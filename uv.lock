@@ -2308,7 +2308,7 @@ requires-dist = [
     { name = "pylibseekdb", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or sys_platform == 'linux'" },
     { name = "pymysql", specifier = ">=1.1.1" },
     { name = "tenacity" },
-    { name = "tokenizers", specifier = "==0.22.2" },
+    { name = "tokenizers", specifier = ">=0.15.0,<0.24" },
     { name = "tqdm" },
 ]
 

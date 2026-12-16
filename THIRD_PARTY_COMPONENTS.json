@@ -41,7 +41,7 @@
     },
     {
       "name": "tokenizers",
-      "constraint": "tokenizers>=0.15.0",
+      "constraint": "tokenizers>=0.15.0,<0.24",
       "locked_version": "0.22.2",
       "source": "https://github.com/huggingface/tokenizers",
       "license": "Apache-2.0",
