@@ -27,6 +27,8 @@ from urllib.parse import urljoin, urlparse
 import numpy as np
 import numpy.typing as npt
 
+from ._tokenizer import load_tokenizer
+
 logger = logging.getLogger(__name__)
 
 Documents = str | list[str]
@@ -257,11 +259,9 @@ class MnnEmbeddingFunction:
         # initialize the native MNN runtime until embeddings are requested.
         _prepare_mnn_native_libraries()
         import MNN
-        import tokenizers
         import tqdm
 
         self.MNN = MNN
-        self.tokenizers = tokenizers
         self.tqdm = tqdm.tqdm
 
     @property
@@ -610,10 +610,7 @@ class MnnEmbeddingFunction:
     @cached_property
     def tokenizer(self) -> Any:
         """Load the cached Hugging Face tokenizer JSON."""
-        tokenizer = self.tokenizers.Tokenizer.from_file(str(self._model_folder / "tokenizer.json"))
-        tokenizer.enable_truncation(max_length=self.max_tokens())
-        tokenizer.enable_padding(pad_id=0, pad_token="[PAD]", length=self.max_tokens())  # noqa: S106
-        return tokenizer
+        return load_tokenizer(self._model_folder / "tokenizer.json", self.max_tokens())
 
     @cached_property
     def model(self) -> Any:
