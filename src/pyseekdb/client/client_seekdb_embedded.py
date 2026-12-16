@@ -3,13 +3,12 @@ Embedded mode client - based on seekdb
 Available when the current ``seekdb`` binding or legacy ``pylibseekdb`` is installed.
 """
 
-import contextlib
 import importlib
 import logging
 import os
 import re
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 import pymysql
@@ -110,11 +109,10 @@ def _to_pymysql_error(exc: Exception) -> pymysql.err.MySQLError | None:
     return error_class(code, _native_error_message(exc))
 
 
-@contextlib.contextmanager
-def _translate_native_errors() -> Iterator[None]:
-    """Translate native binding errors raised inside the block to PyMySQL errors."""
+def _call_native(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Invoke a native embedded operation and translate binding errors to PyMySQL errors."""
     try:
-        yield
+        return fn(*args, **kwargs)
     except Exception as exc:
         translated = _to_pymysql_error(exc)
         if translated is None:
@@ -307,8 +305,7 @@ class SeekdbEmbeddedClient(BaseClient):
         """Execute SQL and translate native binding errors to PyMySQL errors."""
         if self._backend.supports_dbapi_cursor:
             return super()._execute(sql)
-        with _translate_native_errors():
-            return super()._execute(sql)
+        return _call_native(super()._execute, sql)
 
     def _execute_query_with_cursor(  # noqa: C901
         self, conn: Any, sql: str, params: list[Any], use_context_manager: bool = True
@@ -334,8 +331,7 @@ class SeekdbEmbeddedClient(BaseClient):
 
         cursor = conn.cursor()
         try:
-            with _translate_native_errors():
-                cursor.execute(embedded_sql)
+            _call_native(cursor.execute, embedded_sql)
 
             # Check if this is a query statement (SELECT, SHOW, DESCRIBE, DESC)
             # Only query statements return result sets that need fetchall()
@@ -346,8 +342,7 @@ class SeekdbEmbeddedClient(BaseClient):
                 return []
 
             # For query statements, fetch results
-            with _translate_native_errors():
-                rows = cursor.fetchall()
+            rows = _call_native(cursor.fetchall)
 
             # pyseekdb.Cursor doesn't have description, extract column names from SQL
             cursor_description = getattr(cursor, "description", None)
