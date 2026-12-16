@@ -33,8 +33,14 @@ class TestBuildKnnFilterNe:
         assert knn_expr["filter"] == [
             {
                 "bool": {
-                    "filter": [{"range": {"data_content.metadata.zpx_hint": {"gte": -9223372036854775808}}}],
                     "must_not": [{"term": {"data_content.metadata.zpx_hint": 0}}],
                 }
             }
+        ]
+
+        scope = [{"term": {"namespace_id": 7}}, {"term": {"ltable_id": 11}}]
+        adapted = client._adapt_search_parm_for_ns({"knn": knn_expr}, ns_id=7, lt_id=11)
+        assert adapted["knn"]["filter"] == [
+            {"bool": {"filter": scope, "must_not": [{"term": {"data_content.metadata.zpx_hint": 0}}]}},
+            *scope,
         ]

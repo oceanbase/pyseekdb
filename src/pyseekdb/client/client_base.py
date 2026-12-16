@@ -4875,47 +4875,6 @@ class BaseClient(BaseConnection, AdminAPI):
         return clauses
 
     @staticmethod
-    def _collect_scalar_fields_from_filter_clause(clause: dict[str, Any]) -> list[str]:
-        """Collect scalar field names from term/terms leaves (including nested bool clauses)."""
-        fields: list[str] = []
-        if not isinstance(clause, dict):
-            return fields
-        term_body = clause.get("term")
-        if isinstance(term_body, dict):
-            fields.extend(term_body.keys())
-        terms_body = clause.get("terms")
-        if isinstance(terms_body, dict):
-            fields.extend(terms_body.keys())
-        range_body = clause.get("range")
-        if isinstance(range_body, dict):
-            fields.extend(range_body.keys())
-        bool_node = clause.get("bool")
-        if isinstance(bool_node, dict):
-            for key in ("filter", "must", "should", "must_not"):
-                sub = bool_node.get(key)
-                if isinstance(sub, list):
-                    for item in sub:
-                        fields.extend(BaseClient._collect_scalar_fields_from_filter_clause(item))
-                elif isinstance(sub, dict):
-                    fields.extend(BaseClient._collect_scalar_fields_from_filter_clause(sub))
-        return fields
-
-    @staticmethod
-    def _positive_clause_for_must_not(must_not_clauses: list[dict[str, Any]]) -> dict[str, Any]:
-        """Build a permissive positive filter leaf for must_not-only bools (OB rejects match_all)."""
-        for clause in must_not_clauses:
-            if not isinstance(clause, dict):
-                continue
-            for field in BaseClient._collect_scalar_fields_from_filter_clause(clause):
-                return {"range": {field: {"gte": -9223372036854775808}}}
-            qs_body = clause.get("query_string")
-            if isinstance(qs_body, dict):
-                fields = qs_body.get("fields") or ["document"]
-                field = fields[0] if fields else "document"
-                return {"exists": {"field": field}}
-        return {"exists": {"field": "document"}}
-
-    @staticmethod
     def _hoist_must_not_from_filters(
         filter_conditions: list[dict[str, Any]],
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -5034,68 +4993,36 @@ class BaseClient(BaseConnection, AdminAPI):
             return CollectionFieldNames.ID
         return f"(JSON_EXTRACT(metadata, '$.{key}'))"
 
+    def _build_metadata_filter_operand(self, condition: dict[str, Any]) -> dict[str, Any]:
+        """Keep a conjunction together when OR or NOT consumes an operand."""
+        filters = self._build_metadata_filter_conditions(condition)
+        if len(filters) == 1:
+            return filters[0]
+
+        positive, negative = self._hoist_must_not_from_filters(filters)
+        bool_query: dict[str, Any] = {}
+        if positive:
+            bool_query["filter"] = positive
+        if negative:
+            bool_query["must_not"] = negative
+        return {"bool": bool_query}
+
     def _build_metadata_filter_conditions(self, condition: dict[str, Any]) -> list[dict[str, Any]]:
-        """
-        Recursively build metadata filter conditions from nested dictionary
-
-        Args:
-            condition: Filter condition dictionary
-
-        Returns:
-            List of filter conditions
-        """
-        # A logical operator can share a node with ordinary field predicates.
-        # Compile that combination as an implicit AND, as in the SQL filter.
-        if len(condition) > 1 and any(key in FilterBuilder.LOGICAL_OPS for key in condition):
-            condition = {"$and": [{key: value} for key, value in condition.items()]}
-
+        """Compile the conjunction of predicates in a validated metadata filter."""
         result = []
-
-        # Handle logical operators
-        if "$and" in condition:
-            must_conditions = []
-            for sub_condition in condition["$and"]:
-                sub_filters = self._build_metadata_filter_conditions(sub_condition)
-                must_conditions.extend(sub_filters)
-            if must_conditions:
-                # Scalar conditions must be ANDed via a (non-scoring) `filter`
-                # clause, not `must`: the kernel rejects scalar term/range queries
-                # inside must/should with `scalar ... query in must/should clause
-                # not supported`. Hoist must_not-only leaves ($ne/$nin/$not) so they
-                # are not nested as standalone bools inside `filter`.
-                positive, negative = self._hoist_must_not_from_filters(must_conditions)
-                bool_q: dict[str, Any] = {}
-                if positive:
-                    bool_q["filter"] = positive
-                elif negative:
-                    bool_q["filter"] = [self._positive_clause_for_must_not(negative)]
-                if negative:
-                    bool_q["must_not"] = negative
-                result.append({"bool": bool_q})
-            return result
-
-        if "$or" in condition:
-            should_conditions = []
-            for sub_condition in condition["$or"]:
-                sub_filters = self._build_metadata_filter_conditions(sub_condition)
-                should_conditions.extend(sub_filters)
-            if should_conditions:
-                # `minimum_should_match: 1` makes this an explicit OR. In a
-                # non-scoring (filter) context the kernel does not reliably apply the
-                # implicit "at least one should" default, which otherwise yields an
-                # intermittent `1210 Invalid argument`.
-                result.append({"bool": {"should": should_conditions, "minimum_should_match": 1}})
-            return result
-
-        if "$not" in condition:
-            not_filters = self._build_metadata_filter_conditions(condition["$not"])
-            if not_filters:
-                result.append({"bool": {"must_not": not_filters}})
-            return result
-
-        # Handle field conditions
         for key, value in condition.items():
-            if key in ["$and", "$or", "$not"]:
+            if key == "$and":
+                for child in value:
+                    result.extend(self._build_metadata_filter_conditions(child))
+                continue
+            if key == "$or":
+                # Keep each child as a single clause and require at least one
+                # match explicitly in the kernel's non-scoring filter context.
+                branches = [self._build_metadata_filter_operand(child) for child in value]
+                result.append({"bool": {"should": branches, "minimum_should_match": 1}})
+                continue
+            if key == "$not":
+                result.append({"bool": {"must_not": [self._build_metadata_filter_operand(value)]}})
                 continue
 
             # Build field name with JSON_EXTRACT format (or _id for special key)
@@ -5241,10 +5168,9 @@ class BaseClient(BaseConnection, AdminAPI):
         pos_filters, must_not_clauses = self._hoist_must_not_from_filters(filter_conditions)
         knn_filter: list[dict[str, Any]] | None = None
         if must_not_clauses:
-            bool_filter: dict[str, Any] = {
-                "must_not": must_not_clauses,
-                "filter": pos_filters or [self._positive_clause_for_must_not(must_not_clauses)],
-            }
+            bool_filter: dict[str, Any] = {"must_not": must_not_clauses}
+            if pos_filters:
+                bool_filter["filter"] = pos_filters
             knn_filter = [{"bool": bool_filter}]
         elif pos_filters:
             knn_filter = pos_filters
@@ -6498,6 +6424,18 @@ class BaseClient(BaseConnection, AdminAPI):
                 new_source.insert(0, "data_content")
             search_parm["_source"] = new_source
 
+        def _scope_nested_negations(node: dict[str, Any]) -> None:
+            """Give each negative-only bool the scope already required by the search."""
+            if "bool" not in node:
+                return
+            bool_node = node["bool"]
+            if self._pure_must_not_clauses(node) is not None:
+                bool_node["filter"] = list(ns_filter)
+            for key in ("must", "should", "must_not", "filter"):
+                clauses = bool_node.get(key, [])
+                for clause in [clauses] if isinstance(clauses, dict) else clauses:
+                    _scope_nested_negations(clause)
+
         def _inject_filter_into_knn(node):
             """Inject the namespace filter into a KNN search expression."""
             if isinstance(node, dict):
@@ -6509,6 +6447,8 @@ class BaseClient(BaseConnection, AdminAPI):
                         node["filter"] = [existing, *ns_filter]
                 else:
                     node["filter"] = list(ns_filter)
+                for clause in node["filter"]:
+                    _scope_nested_negations(clause)
             return node
 
         # Scoring (full-text) leaf queries may live in a `must` clause; scalar
@@ -6532,6 +6472,7 @@ class BaseClient(BaseConnection, AdminAPI):
                         bool_node["filter"] = [existing, *ns_filter]
                 else:
                     bool_node["filter"] = list(ns_filter)
+                _scope_nested_negations(node)
                 return node
             if _scoring_leaf_keys & node.keys():
                 return {"bool": {"must": [node], "filter": list(ns_filter)}}
