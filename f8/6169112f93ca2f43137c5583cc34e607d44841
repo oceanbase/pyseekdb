@@ -1,0 +1,36 @@
+src/pyseekdb/utils/embedding_functions/onnx_embedding_function.py
+  s_98178f6b3e57d1::t_f1b5b433c45913 18-19,281
+tests/unit_tests/test_embedding_tokenizer.py
+  s_98178f6b3e57d1::t_f1b5b433c45913 1-11,14-26
+  s_98178f6b3e57d1::t_be9f0b66762bba 12-13
+src/pyseekdb/utils/embedding_functions/_tokenizer.py
+  s_98178f6b3e57d1::t_f1b5b433c45913 1-2,5-6,8-21
+  s_98178f6b3e57d1::t_8383345ed7ce77 3-4,7
+pyproject.toml
+  s_98178f6b3e57d1::t_8383345ed7ce77 17
+src/pyseekdb/utils/embedding_functions/mnn_embedding_function.py
+  s_98178f6b3e57d1::t_f1b5b433c45913 30-31,613
+uv.lock
+  s_98178f6b3e57d1::t_362764f698eea9 2311
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "f86169112f93ca2f43137c5583cc34e607d44841",
+  "prompts": {},
+  "sessions": {
+    "s_98178f6b3e57d1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27d73-b977-7871-9b08-f9235ca08d22",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  },
+  "trace_turns": {
+    "t_8383345ed7ce77": 15,
+    "t_be9f0b66762bba": 15,
+    "t_f1b5b433c45913": 14
+  }
+}
