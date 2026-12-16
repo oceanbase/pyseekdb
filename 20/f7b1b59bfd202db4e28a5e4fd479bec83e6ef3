@@ -1,0 +1,24 @@
+pyproject.toml
+  s_98178f6b3e57d1::t_800fa63e889a96 17-18
+uv.lock
+  s_98178f6b3e57d1::t_5b4ec7b539c2f0 2311
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "20f7b1b59bfd202db4e28a5e4fd479bec83e6ef3",
+  "prompts": {},
+  "sessions": {
+    "s_98178f6b3e57d1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27d73-b977-7871-9b08-f9235ca08d22",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  },
+  "trace_turns": {
+    "t_800fa63e889a96": 10
+  }
+}
