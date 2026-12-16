@@ -160,7 +160,10 @@ class Namespace:
         where_document: dict[str, Any] | None = None,
         **kwargs,
     ) -> None:
-        """Delete records from this namespace by ids or filters."""
+        """Delete records from this namespace by ids or filters.
+
+        Empty, malformed, and unsupported filters raise ValueError.
+        """
         self._guard_exists()
         return self._client._namespace_delete(
             collection_id=self._collection.id,
