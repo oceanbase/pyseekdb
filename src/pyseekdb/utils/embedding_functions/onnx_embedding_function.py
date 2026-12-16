@@ -15,6 +15,8 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
+from ._tokenizer import load_tokenizer
+
 logger = logging.getLogger(__name__)
 
 Documents = str | list[str]
@@ -76,11 +78,9 @@ class OnnxEmbeddingFunction:
 
         # Import required modules lazily to avoid hard dependencies at import time
         import onnxruntime as ort_module
-        import tokenizers
         import tqdm
 
         self.ort = ort_module
-        self.tokenizers = tokenizers  # Store the module
         self.tqdm = tqdm.tqdm
 
     @property
@@ -276,14 +276,9 @@ class OnnxEmbeddingFunction:
         Returns:
             The tokenizer for the model.
         """
-        tokenizer = self.tokenizers.Tokenizer.from_file(
-            os.path.join(self.download_path, self.EXTRACTED_FOLDER_NAME, "tokenizer.json")
-        )
         # max_seq_length = 256, for some reason sentence-transformers uses 256
         # even though the HF config has a max length of 128
-        tokenizer.enable_truncation(max_length=256)
-        tokenizer.enable_padding(pad_id=0, pad_token="[PAD]", length=256)  # noqa: S106
-        return tokenizer
+        return load_tokenizer(Path(self.download_path) / self.EXTRACTED_FOLDER_NAME / "tokenizer.json", 256)
 
     @cached_property
     def model(self) -> Any:
