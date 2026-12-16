@@ -1,0 +1,28 @@
+THIRD_PARTY_COMPONENTS.json
+  s_98178f6b3e57d1::t_c001cb7510c42a 44
+THIRD_PARTY_COMPONENTS.md
+  s_98178f6b3e57d1::t_c001cb7510c42a 14
+pyproject.toml
+  s_98178f6b3e57d1::t_c001cb7510c42a 17
+uv.lock
+  s_98178f6b3e57d1::t_b215fdfe5d2ba4 2311
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "0ae06cc91f5cda3d50bfeb5afa46463863fb3c02",
+  "prompts": {},
+  "sessions": {
+    "s_98178f6b3e57d1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27d73-b977-7871-9b08-f9235ca08d22",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  },
+  "trace_turns": {
+    "t_c001cb7510c42a": 27
+  }
+}
