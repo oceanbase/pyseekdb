@@ -3679,6 +3679,15 @@ class BaseClient(BaseConnection, AdminAPI):
 
         logger.debug(f"✅ Successfully upserted {len(ids)} item(s) in collection '{collection_name}'")
 
+    @staticmethod
+    def _reject_empty_delete_filters(
+        where: dict[str, Any] | None,
+        where_document: dict[str, Any] | None,
+    ) -> None:
+        for name, condition in (("where", where), ("where_document", where_document)):
+            if isinstance(condition, dict) and not condition:
+                raise ValueError(f"{name} must be a non-empty dictionary when deleting records")
+
     def _collection_delete(
         self,
         collection_id: str | None,
@@ -3701,8 +3710,8 @@ class BaseClient(BaseConnection, AdminAPI):
         """
         logger.debug(f"Deleting data from collection '{collection_name}'")
 
-        # Validate that at least one filter is provided
-        if not ids and not where and not where_document:
+        self._reject_empty_delete_filters(where, where_document)
+        if not ids and where is None and where_document is None:
             raise ValueError("At least one of ids, where, or where_document must be provided")
 
         # Normalize ids to list
@@ -3718,6 +3727,8 @@ class BaseClient(BaseConnection, AdminAPI):
 
         # Build WHERE clause
         where_clause, params = self._build_where_clause(where, where_document, id_list)
+        if not where_clause:
+            raise ValueError("At least one of ids, where, or where_document must be provided")
 
         # Build DELETE SQL
         sql = f"DELETE FROM `{table_name}` {where_clause}"
@@ -3942,14 +3953,14 @@ class BaseClient(BaseConnection, AdminAPI):
             where_clauses.append(f"_id IN ({','.join(processed_ids)})")
 
         # Add metadata filter
-        if where:
+        if where is not None:
             meta_clause, meta_params = FilterBuilder.build_metadata_filter(where, "metadata")
             if meta_clause:
                 where_clauses.append(meta_clause)
                 params.extend(meta_params)
 
         # Add document filter
-        if where_document:
+        if where_document is not None:
             doc_clause, doc_params = FilterBuilder.build_document_filter(where_document, "document")
             if doc_clause:
                 where_clauses.append(doc_clause)
@@ -4696,7 +4707,6 @@ class BaseClient(BaseConnection, AdminAPI):
             - distances: Optional[List[List[float]]] - List of distance lists
         """
         logger.debug(f"Hybrid search in collection '{collection_name}' with n_results={n_results}")
-        conn = self._ensure_connection()
 
         # Build table name
         if collection_id:
@@ -4717,6 +4727,7 @@ class BaseClient(BaseConnection, AdminAPI):
 
         # Convert search_parm to JSON string
         search_parm_json = json.dumps(search_parm, ensure_ascii=False)
+        conn = self._ensure_connection()
 
         # Use variable binding to avoid datatype issues
         use_context_manager = self._use_context_manager_for_cursor()
@@ -4864,47 +4875,6 @@ class BaseClient(BaseConnection, AdminAPI):
         return clauses
 
     @staticmethod
-    def _collect_scalar_fields_from_filter_clause(clause: dict[str, Any]) -> list[str]:
-        """Collect scalar field names from term/terms leaves (including nested bool clauses)."""
-        fields: list[str] = []
-        if not isinstance(clause, dict):
-            return fields
-        term_body = clause.get("term")
-        if isinstance(term_body, dict):
-            fields.extend(term_body.keys())
-        terms_body = clause.get("terms")
-        if isinstance(terms_body, dict):
-            fields.extend(terms_body.keys())
-        range_body = clause.get("range")
-        if isinstance(range_body, dict):
-            fields.extend(range_body.keys())
-        bool_node = clause.get("bool")
-        if isinstance(bool_node, dict):
-            for key in ("filter", "must", "should", "must_not"):
-                sub = bool_node.get(key)
-                if isinstance(sub, list):
-                    for item in sub:
-                        fields.extend(BaseClient._collect_scalar_fields_from_filter_clause(item))
-                elif isinstance(sub, dict):
-                    fields.extend(BaseClient._collect_scalar_fields_from_filter_clause(sub))
-        return fields
-
-    @staticmethod
-    def _positive_clause_for_must_not(must_not_clauses: list[dict[str, Any]]) -> dict[str, Any]:
-        """Build a permissive positive filter leaf for must_not-only bools (OB rejects match_all)."""
-        for clause in must_not_clauses:
-            if not isinstance(clause, dict):
-                continue
-            for field in BaseClient._collect_scalar_fields_from_filter_clause(clause):
-                return {"range": {field: {"gte": -9223372036854775808}}}
-            qs_body = clause.get("query_string")
-            if isinstance(qs_body, dict):
-                fields = qs_body.get("fields") or ["document"]
-                field = fields[0] if fields else "document"
-                return {"exists": {"field": field}}
-        return {"exists": {"field": "document"}}
-
-    @staticmethod
     def _hoist_must_not_from_filters(
         filter_conditions: list[dict[str, Any]],
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -4928,59 +4898,30 @@ class BaseClient(BaseConnection, AdminAPI):
         - Full-text search: query.query_string
         - Full-text search with metadata filtering: query.bool with must and filter
         """
-        where_document = query.get("where_document")
-        where = query.get("where")
-        boost = query.get("boost")
+        filter_conditions = self._build_metadata_filter_for_search_parm(query.get("where"))
+        doc_query = self._build_document_query(query.get("where_document"), boost=query.get("boost"))
+        if doc_query is None and not filter_conditions:
+            return None
 
-        # Case 1: Scalar query (metadata filtering only, no full-text search)
-        if not where_document and where:
-            filter_conditions = self._build_metadata_filter_for_search_parm(where)
-            if filter_conditions:
-                # Wrap scalar conditions in a (non-scoring) `filter` clause: a
-                # top-level bool is scoring by default and the kernel rejects scalar
-                # term/range queries inside must/should of a scoring bool
-                # (`scalar ... query in must/should clause not supported`). Negation
-                # conditions ($not/$ne/$nin) come back as pure `{"bool": {"must_not"}}`
-                # nodes; a bool with only must_not is rejected with `bool query ...
-                # should have at least one positive clause`, so hoist their must_not
-                # clauses onto the outer bool (which gains a positive `filter` once the
-                # namespace filter is injected) instead of nesting them standalone.
-                positive, negative = self._hoist_must_not_from_filters(filter_conditions)
-                bool_q: dict[str, Any] = {}
-                if positive:
-                    bool_q["filter"] = positive
-                if negative:
-                    bool_q["must_not"] = negative
-                return {"bool": bool_q}
+        # Scalar predicates belong in a non-scoring filter. Hoist pure
+        # negations to the surrounding bool so the engine can supply a positive
+        # namespace filter where one is required.
+        positive, negative = self._hoist_must_not_from_filters(filter_conditions)
+        doc_must_not = self._pure_must_not_clauses(doc_query)
+        if doc_query is not None and not filter_conditions and doc_must_not is None:
+            return doc_query
 
-        # Case 2: Full-text search (with or without metadata filtering)
-        if where_document:
-            # Build document query using query_string
-            doc_query = self._build_document_query(where_document, boost=boost)
-            if doc_query:
-                filter_conditions = self._build_metadata_filter_for_search_parm(where)
-                pos_filters, meta_must_not = self._hoist_must_not_from_filters(filter_conditions)
-                doc_must_not = self._pure_must_not_clauses(doc_query)
-                must_not_all = list(meta_must_not)
-                if doc_must_not is not None:
-                    must_not_all.extend(doc_must_not)
-
-                if not filter_conditions and doc_must_not is None:
-                    return doc_query
-
-                bool_q: dict[str, Any] = {}
-                if doc_must_not is None:
-                    bool_q["must"] = [doc_query]
-                if pos_filters:
-                    bool_q["filter"] = pos_filters
-                if must_not_all:
-                    bool_q["must_not"] = must_not_all
-                return {"bool": bool_q}
-
-        return None
+        bool_q: dict[str, Any] = {}
+        if doc_query is not None and doc_must_not is None:
+            bool_q["must"] = [doc_query]
+        if positive:
+            bool_q["filter"] = positive
+        if negative or doc_must_not:
+            bool_q["must_not"] = [*negative, *(doc_must_not or [])]
+        return {"bool": bool_q}
 
     def _build_document_query(
-        self, where_document: dict[str, Any], boost: float | None = None
+        self, where_document: dict[str, Any] | str | None, boost: float | None = None
     ) -> dict[str, Any] | None:
         """
         Build document query from where_document condition using query_string
@@ -4992,7 +4933,7 @@ class BaseClient(BaseConnection, AdminAPI):
         Returns:
             query_string query dict
         """
-        if not where_document:
+        if where_document is None or (isinstance(where_document, str) and not where_document):
             return None
 
         def _with_boost(expr: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -5034,9 +4975,10 @@ class BaseClient(BaseConnection, AdminAPI):
             Format: {"term": {"(JSON_EXTRACT(metadata, '$.field_name'))": "value"}}
             or {"range": {"(JSON_EXTRACT(metadata, '$.field_name'))": {"gte": 30, "lte": 90}}}
         """
-        if not where:
+        if where is None or (isinstance(where, dict) and not where):
             return []
 
+        FilterBuilder.validate_metadata_filter(where)
         return self._build_metadata_filter_conditions(where)
 
     def _build_search_parm_field_name(self, key: str) -> str:
@@ -5051,66 +4993,36 @@ class BaseClient(BaseConnection, AdminAPI):
             return CollectionFieldNames.ID
         return f"(JSON_EXTRACT(metadata, '$.{key}'))"
 
+    def _build_metadata_filter_operand(self, condition: dict[str, Any]) -> dict[str, Any]:
+        """Keep a conjunction together when OR or NOT consumes an operand."""
+        filters = self._build_metadata_filter_conditions(condition)
+        if len(filters) == 1:
+            return filters[0]
+
+        positive, negative = self._hoist_must_not_from_filters(filters)
+        bool_query: dict[str, Any] = {}
+        if positive:
+            bool_query["filter"] = positive
+        if negative:
+            bool_query["must_not"] = negative
+        return {"bool": bool_query}
+
     def _build_metadata_filter_conditions(self, condition: dict[str, Any]) -> list[dict[str, Any]]:
-        """
-        Recursively build metadata filter conditions from nested dictionary
-
-        Args:
-            condition: Filter condition dictionary
-
-        Returns:
-            List of filter conditions
-        """
-        if not condition:
-            return []
-
+        """Compile the conjunction of predicates in a validated metadata filter."""
         result = []
-
-        # Handle logical operators
-        if "$and" in condition:
-            must_conditions = []
-            for sub_condition in condition["$and"]:
-                sub_filters = self._build_metadata_filter_conditions(sub_condition)
-                must_conditions.extend(sub_filters)
-            if must_conditions:
-                # Scalar conditions must be ANDed via a (non-scoring) `filter`
-                # clause, not `must`: the kernel rejects scalar term/range queries
-                # inside must/should with `scalar ... query in must/should clause
-                # not supported`. Hoist must_not-only leaves ($ne/$nin/$not) so they
-                # are not nested as standalone bools inside `filter`.
-                positive, negative = self._hoist_must_not_from_filters(must_conditions)
-                bool_q: dict[str, Any] = {}
-                if positive:
-                    bool_q["filter"] = positive
-                elif negative:
-                    bool_q["filter"] = [self._positive_clause_for_must_not(negative)]
-                if negative:
-                    bool_q["must_not"] = negative
-                result.append({"bool": bool_q})
-            return result
-
-        if "$or" in condition:
-            should_conditions = []
-            for sub_condition in condition["$or"]:
-                sub_filters = self._build_metadata_filter_conditions(sub_condition)
-                should_conditions.extend(sub_filters)
-            if should_conditions:
-                # `minimum_should_match: 1` makes this an explicit OR. In a
-                # non-scoring (filter) context the kernel does not reliably apply the
-                # implicit "at least one should" default, which otherwise yields an
-                # intermittent `1210 Invalid argument`.
-                result.append({"bool": {"should": should_conditions, "minimum_should_match": 1}})
-            return result
-
-        if "$not" in condition:
-            not_filters = self._build_metadata_filter_conditions(condition["$not"])
-            if not_filters:
-                result.append({"bool": {"must_not": not_filters}})
-            return result
-
-        # Handle field conditions
         for key, value in condition.items():
-            if key in ["$and", "$or", "$not"]:
+            if key == "$and":
+                for child in value:
+                    result.extend(self._build_metadata_filter_conditions(child))
+                continue
+            if key == "$or":
+                # Keep each child as a single clause and require at least one
+                # match explicitly in the kernel's non-scoring filter context.
+                branches = [self._build_metadata_filter_operand(child) for child in value]
+                result.append({"bool": {"should": branches, "minimum_should_match": 1}})
+                continue
+            if key == "$not":
+                result.append({"bool": {"must_not": [self._build_metadata_filter_operand(value)]}})
                 continue
 
             # Build field name with JSON_EXTRACT format (or _id for special key)
@@ -5119,7 +5031,7 @@ class BaseClient(BaseConnection, AdminAPI):
             if isinstance(value, dict):
                 # Handle comparison operators
                 range_conditions = {}
-                term_value = None
+                term_value = _NOT_PROVIDED
 
                 for op, op_value in value.items():
                     if op == "$eq":
@@ -5135,17 +5047,17 @@ class BaseClient(BaseConnection, AdminAPI):
                         range_conditions["gt"] = op_value
                     elif op == "$gte":
                         range_conditions["gte"] = op_value
-                    elif op == "$in":
-                        # For $in, use terms query to match any value in list
-                        if isinstance(op_value, (list, tuple)) and len(op_value) > 0:
-                            result.append({"terms": {field_name: list(op_value)}})
-                    elif op == "$nin" and isinstance(op_value, (list, tuple)) and len(op_value) > 0:
-                        # For $nin, use must_not with terms query
-                        result.append({"bool": {"must_not": [{"terms": {field_name: list(op_value)}}]}})
+                    elif op in ("$in", "$nin"):
+                        if not isinstance(op_value, (list, tuple)) or not op_value:
+                            raise ValueError(
+                                f"Hybrid search where operator {op!r} for field {key!r} requires a non-empty list"
+                            )
+                        terms = {"terms": {field_name: list(op_value)}}
+                        result.append(terms if op == "$in" else {"bool": {"must_not": [terms]}})
 
                 if range_conditions:
                     result.append({"range": {field_name: range_conditions}})
-                elif term_value is not None:
+                if term_value is not _NOT_PROVIDED:
                     result.append({"term": {field_name: term_value}})
             else:
                 # Direct equality
@@ -5188,6 +5100,13 @@ class BaseClient(BaseConnection, AdminAPI):
                 "Use a smaller value or paginate with offset/limit."
             )
         boost = knn.get("boost")
+
+        filter_conditions = self._build_metadata_filter_for_search_parm(where)
+        doc_filter = None
+        if where_document is not None:
+            if not where_document_knn_prefilterable(where_document):
+                raise ValueError("knn.where_document supports $contains and logical groups of $contains")
+            doc_filter = document_expr_as_knn_filter(build_document_hybrid_expression(where_document))
 
         embedding_function = kwargs.get("embedding_function")
 
@@ -5246,22 +5165,18 @@ class BaseClient(BaseConnection, AdminAPI):
 
         # Build knn expressions (one per vector)
         knn_exprs: list[dict[str, Any]] = []
-        filter_conditions = self._build_metadata_filter_for_search_parm(where)
         pos_filters, must_not_clauses = self._hoist_must_not_from_filters(filter_conditions)
         knn_filter: list[dict[str, Any]] | None = None
         if must_not_clauses:
-            bool_filter: dict[str, Any] = {
-                "must_not": must_not_clauses,
-                "filter": pos_filters or [self._positive_clause_for_must_not(must_not_clauses)],
-            }
+            bool_filter: dict[str, Any] = {"must_not": must_not_clauses}
+            if pos_filters:
+                bool_filter["filter"] = pos_filters
             knn_filter = [{"bool": bool_filter}]
         elif pos_filters:
             knn_filter = pos_filters
 
-        if where_document is not None and where_document_knn_prefilterable(where_document):
-            doc_filter = document_expr_as_knn_filter(build_document_hybrid_expression(where_document))
-            if doc_filter is not None:
-                knn_filter = [doc_filter] if knn_filter is None else [*knn_filter, doc_filter]
+        if doc_filter is not None:
+            knn_filter = [doc_filter] if knn_filter is None else [*knn_filter, doc_filter]
 
         for vector in vectors:
             expr = {"field": "embedding", "k": n_results, "query_vector": vector}
@@ -5529,21 +5444,6 @@ class BaseClient(BaseConnection, AdminAPI):
         return count
 
     # ==================== Namespace DML/DQL Methods ====================
-
-    @staticmethod
-    def _rewrite_where_for_ns(where: dict[str, Any] | None) -> dict[str, Any] | None:
-        """Rewrite a WHERE clause to target namespace-scoped columns."""
-        if where is None:
-            return None
-        rewritten = {}
-        for k, v in where.items():
-            if k in ("$and", "$or"):
-                rewritten[k] = [BaseClient._rewrite_where_for_ns(sub) for sub in v]
-            elif k == "$not":
-                rewritten[k] = BaseClient._rewrite_where_for_ns(v)
-            else:
-                rewritten[f"metadata.{k}"] = v
-        return rewritten
 
     @staticmethod
     def _append_namespace_filter(
@@ -6113,18 +6013,7 @@ class BaseClient(BaseConnection, AdminAPI):
         **kwargs,
     ) -> None:
         """Delete records from a namespace collection."""
-        ltable_id = self._resolve_namespace_ltable_id(collection_id, namespace_id)
-        self._set_session_ns_context(
-            collection_id=collection_id,
-            namespace_id=int(namespace_id),
-            ltable_id=ltable_id,
-        )
-        if ids is None and where is None and where_document is None:
-            raise ValueError("At least one of ids, where, or where_document must be provided")
-
-        table_name = NamespaceCollectionNames.data_table_name(collection_id)
-        ns_id = int(namespace_id)
-
+        self._reject_empty_delete_filters(where, where_document)
         conditions = []
         params = []
 
@@ -6132,13 +6021,16 @@ class BaseClient(BaseConnection, AdminAPI):
             if isinstance(ids, str):
                 ids = [ids]
             _validate_record_ids(ids)
+            if not ids:
+                raise ValueError("ids must be a non-empty list when deleting records")
             id_placeholders = " OR ".join([f"{_NS_DATA_CONTENT_ID_EXPR} = %s"] * len(ids))
             conditions.append(f"({id_placeholders})")
             params.extend(ids)
 
         if where is not None:
-            rewritten = self._rewrite_where_for_ns(where)
-            meta_clause, meta_params = FilterBuilder.build_metadata_filter(rewritten, "data_content")
+            meta_clause, meta_params = FilterBuilder.build_metadata_filter(
+                where, "data_content", metadata_path="$.metadata"
+            )
             if meta_clause:
                 conditions.append(meta_clause)
                 params.extend(meta_params)
@@ -6149,7 +6041,14 @@ class BaseClient(BaseConnection, AdminAPI):
                 conditions.append(doc_clause)
                 params.extend(doc_params)
 
-        user_where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        if not conditions:
+            raise ValueError("At least one of ids, where, or where_document must be provided")
+
+        ns_id = int(namespace_id)
+        ltable_id = self._resolve_namespace_ltable_id(collection_id, namespace_id)
+        self._set_session_ns_context(collection_id=collection_id, namespace_id=ns_id, ltable_id=ltable_id)
+        table_name = NamespaceCollectionNames.data_table_name(collection_id)
+        user_where = f"WHERE {' AND '.join(conditions)}"
         where_clause, params = self._append_namespace_filter(user_where, params, ns_id, ltable_id)
         sql = f"DELETE FROM `{table_name}` {where_clause}"
         if params:
@@ -6214,6 +6113,7 @@ class BaseClient(BaseConnection, AdminAPI):
             collection_dimension=collection_dimension,
         )
 
+        document_prefilterable = where_document_knn_prefilterable(where_document)
         ltable_id = self._resolve_namespace_ltable_id(collection_id, namespace_id)
         self._set_session_ns_context(
             collection_id=collection_id,
@@ -6243,7 +6143,7 @@ class BaseClient(BaseConnection, AdminAPI):
             post_filter_wd: dict[str, Any] | str | None = None
             hybrid_include = include
             if where_document is not None:
-                if where_document_knn_prefilterable(where_document):
+                if document_prefilterable:
                     knn_cfg["where_document"] = where_document
                 else:
                     post_filter_wd = where_document
@@ -6345,8 +6245,9 @@ class BaseClient(BaseConnection, AdminAPI):
             user_conditions.append(f"({' OR '.join(id_conds)})")
 
         if where is not None:
-            rewritten = self._rewrite_where_for_ns(where)
-            meta_clause, meta_params = FilterBuilder.build_metadata_filter(rewritten, "data_content")
+            meta_clause, meta_params = FilterBuilder.build_metadata_filter(
+                where, "data_content", metadata_path="$.metadata"
+            )
             if meta_clause:
                 user_conditions.append(meta_clause)
                 params.extend(meta_params)
@@ -6523,6 +6424,18 @@ class BaseClient(BaseConnection, AdminAPI):
                 new_source.insert(0, "data_content")
             search_parm["_source"] = new_source
 
+        def _scope_nested_negations(node: dict[str, Any]) -> None:
+            """Give each negative-only bool the scope already required by the search."""
+            if "bool" not in node:
+                return
+            bool_node = node["bool"]
+            if self._pure_must_not_clauses(node) is not None:
+                bool_node["filter"] = list(ns_filter)
+            for key in ("must", "should", "must_not", "filter"):
+                clauses = bool_node.get(key, [])
+                for clause in [clauses] if isinstance(clauses, dict) else clauses:
+                    _scope_nested_negations(clause)
+
         def _inject_filter_into_knn(node):
             """Inject the namespace filter into a KNN search expression."""
             if isinstance(node, dict):
@@ -6534,6 +6447,8 @@ class BaseClient(BaseConnection, AdminAPI):
                         node["filter"] = [existing, *ns_filter]
                 else:
                     node["filter"] = list(ns_filter)
+                for clause in node["filter"]:
+                    _scope_nested_negations(clause)
             return node
 
         # Scoring (full-text) leaf queries may live in a `must` clause; scalar
@@ -6557,6 +6472,7 @@ class BaseClient(BaseConnection, AdminAPI):
                         bool_node["filter"] = [existing, *ns_filter]
                 else:
                     bool_node["filter"] = list(ns_filter)
+                _scope_nested_negations(node)
                 return node
             if _scoring_leaf_keys & node.keys():
                 return {"bool": {"must": [node], "filter": list(ns_filter)}}

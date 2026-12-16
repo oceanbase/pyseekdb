@@ -339,6 +339,47 @@ class TestCollectionHybridSearch:
             if metadata and "tag" in metadata:
                 assert metadata["tag"] in ["ml", "python"]
 
+    @pytest.mark.parametrize("route", ["query", "knn"])
+    def test_hybrid_search_preserves_metadata_filter_operands(self, db_client, route):
+        collection_name = f"test_hybrid_boolean_{uuid.uuid4().hex}"
+        collection, _ = self._create_test_collection(db_client, collection_name, dimension=3)
+        try:
+            collection.add(
+                ids=["eq_only", "range_only", "featured", "low", "archived"],
+                embeddings=[[1.0, 0.0, 0.0]] * 5,
+                metadatas=[
+                    {"score": 5, "status": "active"},
+                    {"score": 20, "status": "active"},
+                    {"score": 0, "status": "featured"},
+                    {"score": -1e20, "status": "active"},
+                    {"score": 5, "status": "archived"},
+                ],
+            )
+            collection.refresh_index()
+
+            cases = [
+                (
+                    {"$or": [{"score": {"$gt": 10, "$eq": 5}}, {"status": "featured"}]},
+                    {"featured"},
+                ),
+                (
+                    {"$not": {"score": {"$gt": 10}, "status": "active"}},
+                    {"eq_only", "featured", "low", "archived"},
+                ),
+                (
+                    {"$not": {"score": 0}, "status": {"$ne": "archived"}},
+                    {"eq_only", "range_only", "low"},
+                ),
+            ]
+            for where, expected_ids in cases:
+                params = {"where": where}
+                if route == "knn":
+                    params["query_embeddings"] = [1.0, 0.0, 0.0]
+                results = collection.hybrid_search(n_results=10, **{route: params})
+                assert set(results["ids"][0]) == expected_ids, where
+        finally:
+            db_client.delete_collection(collection_name)
+
     def test_hybrid_search_scalar_in_nin_and_id(self, db_client):
         """
         Test hybrid_search scalar filters with $in/$nin and #id support.

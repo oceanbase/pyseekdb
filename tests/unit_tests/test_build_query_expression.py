@@ -128,3 +128,29 @@ class TestBuildQueryExpressionMetadataNe:
         assert expr["bool"]["filter"] == [{"range": {"data_content.metadata.seq": {"gte": 1}}}]
         assert len(expr["bool"]["must_not"]) == 2
         assert "must" not in expr["bool"]
+
+    def test_scope_is_the_positive_filter_for_nested_negations(self, client):
+        where = {
+            "$or": [
+                {"$not": {"score": 0}, "status": {"$ne": "archived"}},
+                {"status": "featured"},
+            ],
+        }
+        query = client._build_query_expression({"where": where})
+        adapted = client._adapt_search_parm_for_ns({"query": query}, ns_id=7, lt_id=11)
+        scope = [{"term": {"namespace_id": 7}}, {"term": {"ltable_id": 11}}]
+        branches = [
+            {
+                "bool": {
+                    "filter": scope,
+                    "must_not": [
+                        {"term": {"data_content.metadata.score": 0}},
+                        {"term": {"data_content.metadata.status": "archived"}},
+                    ],
+                }
+            },
+            {"term": {"data_content.metadata.status": "featured"}},
+        ]
+        assert adapted["query"] == {
+            "bool": {"filter": [{"bool": {"should": branches, "minimum_should_match": 1}}, *scope]},
+        }

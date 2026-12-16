@@ -414,6 +414,9 @@ class Collection:
         Note:
             At least one of ids, where, or where_document must be provided
 
+        Raises:
+            ValueError: A supplied filter is empty, malformed, or uses an unsupported operator.
+
         Examples:
             # Delete by IDs
             collection.delete(ids=["1", "2", "3"])

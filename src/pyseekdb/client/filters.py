@@ -24,20 +24,76 @@ class FilterBuilder:
         "$ne": "!=",
     }
 
-    # Logical operators
-    LOGICAL_OPS: ClassVar[list[str]] = ["$and", "$or", "$not"]
+    GROUP_OPS = ("$and", "$or")
+    LOGICAL_OPS = (*GROUP_OPS, "$not")
 
     # Document operators
     DOCUMENT_OPS: ClassVar[list[str]] = ["$contains", "$not_contains", "$regex"]
 
     @staticmethod
-    def build_metadata_filter(where: dict[str, Any], metadata_column: str = "metadata") -> tuple[str, list[Any]]:
+    def _group_operands(value: Any, parameter: str, operator: str) -> list[Any] | tuple[Any, ...]:
+        if not isinstance(value, (list, tuple)) or not value:
+            raise ValueError(f"{parameter} operator {operator!r} requires a non-empty list of filters")
+        return value
+
+    @classmethod
+    def validate_metadata_filter(cls, where: dict[str, Any]) -> None:
+        """Validate a supplied filter, including each branch of a logical expression."""
+        if not isinstance(where, dict) or not where:
+            raise ValueError("where must be a non-empty dictionary")
+
+        for field, value in where.items():
+            if not isinstance(field, str) or not field:
+                raise ValueError("where field names must be non-empty strings")
+            if field in cls.GROUP_OPS:
+                for child in cls._group_operands(value, "where", field):
+                    cls.validate_metadata_filter(child)
+            elif field == "$not":
+                cls.validate_metadata_filter(value)
+            elif field.startswith("$"):
+                raise ValueError(f"Unsupported where operator {field!r}")
+            elif isinstance(value, dict):
+                cls._validate_metadata_operators(field, value)
+
+    @classmethod
+    def _validate_metadata_operators(cls, field: str, operators: dict[str, Any]) -> None:
+        if not operators:
+            raise ValueError(f"where field {field!r} requires at least one operator")
+        unsupported = operators.keys() - cls.COMPARISON_OPS.keys() - {"$in", "$nin"}
+        if unsupported:
+            operator = min(unsupported, key=repr)
+            raise ValueError(f"Unsupported where operator {operator!r} for field {field!r}")
+
+    @classmethod
+    def validate_document_filter(cls, where_document: dict[str, Any]) -> None:
+        """Validate a supplied document expression, including nested filters."""
+        if not isinstance(where_document, dict) or not where_document:
+            raise ValueError("where_document must be a non-empty dictionary")
+
+        for operator, value in where_document.items():
+            if operator in cls.GROUP_OPS:
+                for child in cls._group_operands(value, "where_document", operator):
+                    cls.validate_document_filter(child)
+            elif operator in cls.DOCUMENT_OPS:
+                if not isinstance(value, str):
+                    raise ValueError(f"where_document operator {operator!r} requires a string")
+            else:
+                raise ValueError(f"Unsupported where_document operator {operator!r}")
+
+    @staticmethod
+    def build_metadata_filter(
+        where: dict[str, Any] | None,
+        metadata_column: str = "metadata",
+        *,
+        metadata_path: str = "$",
+    ) -> tuple[str, list[Any]]:
         """
         Build WHERE clause for metadata filtering
 
         Args:
             where: Filter dictionary with operators like $eq, $lt, $gt, $lte, $gte, $ne, $in, $nin, $and, $or, $not
             metadata_column: Name of metadata column (default: "metadata")
+            metadata_path: JSON path to metadata within the column.
 
         Returns:
             Tuple of (where_clause, params) for parameterized query
@@ -49,14 +105,15 @@ class FilterBuilder:
             where = {"$and": [{"age": {"$gte": 18}}, {"city": "Beijing"}]}
             -> ("(JSON_EXTRACT(metadata, '$.age') >= %s AND JSON_EXTRACT(metadata, '$.city') = %s)", [18, "Beijing"])
         """
-        if not where:
+        if where is None or (isinstance(where, dict) and not where):
             return "", []
 
-        return FilterBuilder._build_condition(where, metadata_column)
+        FilterBuilder.validate_metadata_filter(where)
+        return FilterBuilder._build_condition(where, metadata_column, metadata_path)
 
     @staticmethod
     def build_document_filter(
-        where_document: dict[str, Any], document_column: str = "document"
+        where_document: dict[str, Any] | None, document_column: str = "document"
     ) -> tuple[str, list[Any]]:
         """
         Build WHERE clause for document filtering
@@ -75,15 +132,17 @@ class FilterBuilder:
             where_document = {"$regex": "^hello.*world$"}
             -> ("document REGEXP %s", ["^hello.*world$"])
         """
-        if not where_document:
+        if where_document is None or (isinstance(where_document, dict) and not where_document):
             return "", []
 
+        FilterBuilder.validate_document_filter(where_document)
         return FilterBuilder._build_document_condition(where_document, document_column)
 
     @staticmethod
     def _build_condition(  # noqa: C901
         condition: dict[str, Any],
         metadata_column: str,
+        metadata_path: str,
         params: list[Any] | None = None,
     ) -> tuple[str, list[Any]]:
         """Recursively build condition from nested dictionary"""
@@ -93,44 +152,39 @@ class FilterBuilder:
         clauses = []
 
         for key, value in condition.items():
-            if key in FilterBuilder.LOGICAL_OPS:
-                # Handle logical operators
-                if key == "$and":
-                    sub_clauses = []
-                    for sub_condition in value:
-                        sub_clause, params = FilterBuilder._build_condition(sub_condition, metadata_column, params)
-                        sub_clauses.append(sub_clause)
-                    clauses.append(f"({' AND '.join(sub_clauses)})")
+            if key in FilterBuilder.GROUP_OPS:
+                sub_clauses = []
+                for sub_condition in value:
+                    sub_clause, params = FilterBuilder._build_condition(
+                        sub_condition, metadata_column, metadata_path, params
+                    )
+                    sub_clauses.append(sub_clause)
+                joiner = " AND " if key == "$and" else " OR "
+                clauses.append(f"({joiner.join(sub_clauses)})")
+                continue
 
-                elif key == "$or":
-                    sub_clauses = []
-                    for sub_condition in value:
-                        sub_clause, params = FilterBuilder._build_condition(sub_condition, metadata_column, params)
-                        sub_clauses.append(sub_clause)
-                    clauses.append(f"({' OR '.join(sub_clauses)})")
+            if key == "$not":
+                sub_clause, params = FilterBuilder._build_condition(value, metadata_column, metadata_path, params)
+                clauses.append(f"NOT ({sub_clause})")
+                continue
 
-                elif key == "$not":
-                    sub_clause, params = FilterBuilder._build_condition(value, metadata_column, params)
-                    clauses.append(f"NOT ({sub_clause})")
-
-            elif isinstance(value, dict):
+            field_expression = f"JSON_EXTRACT({metadata_column}, '{metadata_path}.{key}')"
+            if isinstance(value, dict):
                 # Handle comparison operators
                 for op, op_value in value.items():
                     if op == "$eq":
                         # Use JSON_OVERLAPS for $eq to support both scalar and array fields
                         json_value = json.dumps([op_value])
-                        clauses.append(f"JSON_OVERLAPS(JSON_EXTRACT({metadata_column}, '$.{key}'), CAST(%s AS JSON))")
+                        clauses.append(f"JSON_OVERLAPS({field_expression}, CAST(%s AS JSON))")
                         params.append(json_value)
                     elif op == "$ne":
                         # Use NOT JSON_OVERLAPS for $ne to support both scalar and array fields
                         json_value = json.dumps([op_value])
-                        clauses.append(
-                            f"NOT JSON_OVERLAPS(JSON_EXTRACT({metadata_column}, '$.{key}'), CAST(%s AS JSON))"
-                        )
+                        clauses.append(f"NOT JSON_OVERLAPS({field_expression}, CAST(%s AS JSON))")
                         params.append(json_value)
                     elif op in FilterBuilder.COMPARISON_OPS:
                         sql_op = FilterBuilder.COMPARISON_OPS[op]
-                        clauses.append(f"JSON_EXTRACT({metadata_column}, '$.{key}') {sql_op} %s")
+                        clauses.append(f"{field_expression} {sql_op} %s")
                         params.append(op_value)
 
                     elif op == "$in":
@@ -143,7 +197,7 @@ class FilterBuilder:
 
                         # Use single JSON_OVERLAPS (supports both scalar and array fields)
                         json_array = json.dumps(list(op_value))
-                        clauses.append(f"JSON_OVERLAPS(JSON_EXTRACT({metadata_column}, '$.{key}'), CAST(%s AS JSON))")
+                        clauses.append(f"JSON_OVERLAPS({field_expression}, CAST(%s AS JSON))")
                         params.append(json_array)
 
                     elif op == "$nin":
@@ -151,24 +205,22 @@ class FilterBuilder:
                         if not isinstance(op_value, (list, tuple)):
                             op_value = [op_value]
                         if len(op_value) == 0:
-                            continue  # empty $nin matches everything
+                            clauses.append("TRUE")  # empty $nin matches everything
+                            continue
 
                         # Use single JSON_OVERLAPS (supports both scalar and array fields)
                         json_array = json.dumps(list(op_value))
-                        clauses.append(
-                            f"NOT JSON_OVERLAPS(JSON_EXTRACT({metadata_column}, '$.{key}'), CAST(%s AS JSON))"
-                        )
+                        clauses.append(f"NOT JSON_OVERLAPS({field_expression}, CAST(%s AS JSON))")
                         params.append(json_array)
 
             else:
                 # Direct equality comparison (no operator specified)
                 # Use JSON_OVERLAPS to support both scalar and array fields
                 json_value = json.dumps([value])
-                clauses.append(f"JSON_OVERLAPS(JSON_EXTRACT({metadata_column}, '$.{key}'), CAST(%s AS JSON))")
+                clauses.append(f"JSON_OVERLAPS({field_expression}, CAST(%s AS JSON))")
                 params.append(json_value)
 
-        where_clause = " AND ".join(clauses) if clauses else "1=1"
-        return where_clause, params
+        return " AND ".join(clauses), params
 
     @staticmethod
     def _build_document_condition(
@@ -197,22 +249,15 @@ class FilterBuilder:
                 clauses.append(f"{document_column} REGEXP %s")
                 params.append(value)
 
-            elif key == "$and":
+            elif key in FilterBuilder.GROUP_OPS:
                 sub_clauses = []
                 for sub_condition in value:
                     sub_clause, params = FilterBuilder._build_document_condition(sub_condition, document_column, params)
                     sub_clauses.append(sub_clause)
-                clauses.append(f"({' AND '.join(sub_clauses)})")
+                joiner = " AND " if key == "$and" else " OR "
+                clauses.append(f"({joiner.join(sub_clauses)})")
 
-            elif key == "$or":
-                sub_clauses = []
-                for sub_condition in value:
-                    sub_clause, params = FilterBuilder._build_document_condition(sub_condition, document_column, params)
-                    sub_clauses.append(sub_clause)
-                clauses.append(f"({' OR '.join(sub_clauses)})")
-
-        where_clause = " AND ".join(clauses) if clauses else "1=1"
-        return where_clause, params
+        return " AND ".join(clauses), params
 
     @staticmethod
     def combine_filters(
@@ -268,9 +313,10 @@ class FilterBuilder:
             where = {"$and": [{"page": {"$gte": 5}}, {"page": {"$lte": 10}}]}
             -> [{"bool": {"must": [{"range": {"metadata.page": {"gte": 5}}}, {"range": {"metadata.page": {"lte": 10}}}]}}]
         """
-        if not where:
+        if where is None or (isinstance(where, dict) and not where):
             return None
 
+        FilterBuilder.validate_metadata_filter(where)
         filter_condition = FilterBuilder._build_search_filter_condition(where)
         if filter_condition:
             return [filter_condition]

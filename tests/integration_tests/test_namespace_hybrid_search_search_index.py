@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any, ClassVar
 
 import pytest
+from namespace_dml_helpers import cleanup, create_ns_collection
 from namespace_hybrid_search_helpers import (
     SEARCH_INDEX_CASES,
     get_search_index_case,
@@ -18,6 +19,40 @@ from namespace_hybrid_search_helpers import (
     setup_large_fts_collection,
     teardown_large_fts_collection,
 )
+
+
+def test_namespace_hybrid_search_keeps_negative_branches_in_scope(db_client):
+    collection = create_ns_collection(db_client, suffix="_bool_scope")
+    try:
+        namespace = collection.create_namespace("in_scope")
+        namespace.prewarm()
+        namespace.add(
+            ids=["low", "zero", "archived"],
+            embeddings=[[1.0, 0.0, 0.0]] * 3,
+            metadatas=[
+                {"score": -1e20, "status": "active"},
+                {"score": 0, "status": "active"},
+                {"score": -1e20, "status": "archived"},
+            ],
+        )
+        other = collection.create_namespace("out_of_scope")
+        other.prewarm()
+        other.add(ids="other", embeddings=[1.0, 0.0, 0.0], metadatas={"score": -1e20, "status": "active"})
+
+        result = namespace.hybrid_search(
+            query={
+                "where": {
+                    "$or": [
+                        {"$not": {"score": 0}, "status": {"$ne": "archived"}},
+                        {"status": "featured"},
+                    ],
+                }
+            },
+            n_results=10,
+        )
+        assert result["ids"] == [["low"]]
+    finally:
+        cleanup(db_client, collection)
 
 
 class TestNamespaceHybridSearchSearchIndex:

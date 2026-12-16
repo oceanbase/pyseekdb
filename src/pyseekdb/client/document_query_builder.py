@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Any
+
+from .filters import FilterBuilder
 
 _DOCUMENT_FIELD = "document"
 _SCORING_LEAF_KEYS = frozenset({"query_string", "match", "multi_match", "match_phrase"})
@@ -43,7 +46,7 @@ def _regexp_document(pattern: str, *, boost: float | None = None) -> dict[str, A
 
 
 def build_document_hybrid_expression(
-    where_document: dict[str, Any] | str,
+    where_document: dict[str, Any] | str | None,
     *,
     boost: float | None = None,
 ) -> dict[str, Any] | None:
@@ -55,34 +58,28 @@ def build_document_hybrid_expression(
     if isinstance(where_document, str):
         return _query_string_contains(where_document, boost=boost)
 
-    if not isinstance(where_document, dict) or not where_document:
+    if where_document is None or (isinstance(where_document, dict) and not where_document):
         return None
 
-    if len(where_document) == 1:
-        op, value = next(iter(where_document.items()))
-        if op == "$contains" and isinstance(value, str):
-            return _query_string_contains(value, boost=boost)
-        if op == "$not_contains" and isinstance(value, str):
-            return {
-                "bool": {
-                    "must_not": [_query_string_contains(value, boost=boost)],
-                }
-            }
-        if op == "$regex" and isinstance(value, str):
-            return _regexp_document(value, boost=boost)
-        if op == "$and" and isinstance(value, list):
-            return _combine_document_bool(value, combiner="and", boost=boost)
-        if op == "$or" and isinstance(value, list):
-            return _combine_document_bool(value, combiner="or", boost=boost)
+    FilterBuilder.validate_document_filter(where_document)
+    return _build_document_expression(where_document, boost=boost)
 
-    # Multiple top-level keys: treat as implicit AND.
-    parts = [build_document_hybrid_expression({key: val}, boost=boost) for key, val in where_document.items()]
-    parts = [part for part in parts if part is not None]
-    if not parts:
-        return None
-    if len(parts) == 1:
-        return parts[0]
-    return {"bool": {"must": parts}}
+
+def _build_document_expression(where_document: dict[str, Any], *, boost: float | None) -> dict[str, Any]:
+    parts = [_build_document_operator(op, value, boost=boost) for op, value in where_document.items()]
+    return parts[0] if len(parts) == 1 else {"bool": {"must": parts}}
+
+
+def _build_document_operator(operator: str, value: Any, *, boost: float | None) -> dict[str, Any]:
+    if operator == "$contains":
+        return _query_string_contains(value, boost=boost)
+    if operator == "$not_contains":
+        return {"bool": {"must_not": [_query_string_contains(value, boost=boost)]}}
+    if operator == "$regex":
+        return _regexp_document(value, boost=boost)
+    if operator in FilterBuilder.GROUP_OPS:
+        return _combine_document_bool(value, combiner=operator.removeprefix("$"), boost=boost)
+    raise ValueError(f"Unsupported where_document operator {operator!r}")
 
 
 def _contains_operator(where_document: dict[str, Any] | str, operator: str) -> bool:
@@ -95,7 +92,7 @@ def _contains_operator(where_document: dict[str, Any] | str, operator: str) -> b
         return True
     for key in ("$and", "$or"):
         children = where_document.get(key)
-        if isinstance(children, list):
+        if isinstance(children, (list, tuple)):
             for child in children:
                 if _contains_operator(child, operator):
                     return True
@@ -111,6 +108,8 @@ def where_document_knn_prefilterable(where_document: dict[str, Any] | str | None
     """
     if where_document is None:
         return False
+    if not isinstance(where_document, str) and not (isinstance(where_document, dict) and not where_document):
+        FilterBuilder.validate_document_filter(where_document)
     if _contains_operator(where_document, "$not_contains"):
         return False
     return not _contains_operator(where_document, "$regex")
@@ -121,35 +120,35 @@ def doc_matches_where_document(document: str, where_document: dict[str, Any] | s
     text = document.lower()
     if isinstance(where_document, str):
         return where_document.lower() in text
-    if "$contains" in where_document:
-        return str(where_document["$contains"]).lower() in text
-    if "$not_contains" in where_document:
-        return str(where_document["$not_contains"]).lower() not in text
-    if "$regex" in where_document:
-        return re.search(str(where_document["$regex"]), document) is not None
-    if "$and" in where_document:
-        return all(doc_matches_where_document(document, sub) for sub in where_document["$and"])
-    if "$or" in where_document:
-        return any(doc_matches_where_document(document, sub) for sub in where_document["$or"])
-    raise ValueError(f"Unsupported where_document: {where_document!r}")
+
+    for operator, value in where_document.items():
+        if operator == "$contains":
+            matches = value.lower() in text
+        elif operator == "$not_contains":
+            matches = value.lower() not in text
+        elif operator == "$regex":
+            matches = re.search(value, document) is not None
+        elif operator == "$and":
+            matches = all(doc_matches_where_document(document, sub) for sub in value)
+        elif operator == "$or":
+            matches = any(doc_matches_where_document(document, sub) for sub in value)
+        else:
+            raise ValueError(f"Unsupported where_document operator {operator!r}")
+        if not matches:
+            return False
+    return True
 
 
 def _combine_document_bool(
-    conditions: list[Any],
+    conditions: Sequence[dict[str, Any]],
     *,
     combiner: str,
     boost: float | None,
-) -> dict[str, Any] | None:
+) -> dict[str, Any]:
     """Combine child ``where_document`` clauses with AND or OR."""
     if combiner == "and":
-        if all(
-            isinstance(c, dict)
-            and "$contains" in c
-            and isinstance(c["$contains"], str)
-            and _is_atomic_query_string_term(c["$contains"])
-            for c in conditions
-        ):
-            queries = [c["$contains"] for c in conditions if isinstance(c, dict)]
+        if all(len(c) == 1 and "$contains" in c and _is_atomic_query_string_term(c["$contains"]) for c in conditions):
+            queries = [c["$contains"] for c in conditions]
             body: dict[str, Any] = {
                 "fields": [_DOCUMENT_FIELD],
                 "query": " ".join(_escape_query_string_term(q) for q in queries),
@@ -159,28 +158,18 @@ def _combine_document_bool(
                 body["boost"] = boost
             return {"query_string": body}
 
-        if all(
-            isinstance(c, dict) and "$not_contains" in c and isinstance(c["$not_contains"], str) for c in conditions
-        ):
+        if all(len(c) == 1 and "$not_contains" in c for c in conditions):
             return {
                 "bool": {
-                    "must_not": [
-                        _query_string_contains(c["$not_contains"], boost=boost)
-                        for c in conditions
-                        if isinstance(c, dict)
-                    ],
+                    "must_not": [_query_string_contains(c["$not_contains"], boost=boost) for c in conditions],
                     "filter": [{"exists": {"field": _DOCUMENT_FIELD}}],
                 }
             }
 
     if combiner == "or" and all(
-        isinstance(c, dict)
-        and "$contains" in c
-        and isinstance(c["$contains"], str)
-        and _is_atomic_query_string_term(c["$contains"])
-        for c in conditions
+        len(c) == 1 and "$contains" in c and _is_atomic_query_string_term(c["$contains"]) for c in conditions
     ):
-        queries = [c["$contains"] for c in conditions if isinstance(c, dict)]
+        queries = [c["$contains"] for c in conditions]
         body: dict[str, Any] = {
             "fields": [_DOCUMENT_FIELD],
             "query": " ".join(_escape_query_string_term(q) for q in queries),
@@ -190,16 +179,7 @@ def _combine_document_bool(
             body["boost"] = boost
         return {"query_string": body}
 
-    child_exprs: list[dict[str, Any]] = []
-    for condition in conditions:
-        if not isinstance(condition, dict):
-            continue
-        expr = build_document_hybrid_expression(condition, boost=boost)
-        if expr is not None:
-            child_exprs.append(expr)
-
-    if not child_exprs:
-        return None
+    child_exprs = [_build_document_expression(condition, boost=boost) for condition in conditions]
 
     if combiner == "and":
         must: list[dict[str, Any]] = []
@@ -217,8 +197,6 @@ def _combine_document_bool(
             bool_q["must_not"] = must_not
             if not must:
                 bool_q["filter"] = [{"exists": {"field": _DOCUMENT_FIELD}}]
-        if not bool_q:
-            return None
         return {"bool": bool_q}
 
     return {
