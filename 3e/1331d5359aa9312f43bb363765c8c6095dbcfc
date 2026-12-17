@@ -1,0 +1,24 @@
+tests/integration_tests/test_quickstart_database.py
+  s_98178f6b3e57d1::t_4bf2635e1b8c43 102
+  s_98178f6b3e57d1::t_652a06479bda58 5-6,15,29,31-46,78,103-120
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "3e1331d5359aa9312f43bb363765c8c6095dbcfc",
+  "prompts": {},
+  "sessions": {
+    "s_98178f6b3e57d1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27d73-b977-7871-9b08-f9235ca08d22",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  },
+  "trace_turns": {
+    "t_4bf2635e1b8c43": 34,
+    "t_652a06479bda58": 34
+  }
+}
