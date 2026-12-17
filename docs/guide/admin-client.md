@@ -4,21 +4,39 @@ The `AdminClient` class provides database management operations. It uses the sam
 
 ## 2.1 Embedded/Server AdminClient
 
+Embedded mode:
+
 ```python
 import pyseekdb
 
-# Embedded mode - Database management
-admin = pyseekdb.AdminClient(path="./seekdb")
+admin = pyseekdb.AdminClient(path="./seekdb.db")
+admin.create_database("demo")
+print([database.name for database in admin.list_databases()])
+admin.close()
+```
 
-# Remote server mode - Database management (seekdb Server)
+Use the same `path` with `Client` to access the database you created.
+
+Remote server mode (seekdb Server):
+
+```python
+import pyseekdb
+
 admin = pyseekdb.AdminClient(
     host="127.0.0.1",
     port=2881,
     user="root",
     password=""  # Can be retrieved from SEEKDB_PASSWORD environment variable
 )
+admin.create_database("demo")
+admin.close()
+```
 
-# Remote server mode - Database management (OceanBase Server)
+Remote server mode (OceanBase Server):
+
+```python
+import pyseekdb
+
 admin = pyseekdb.AdminClient(
     host="127.0.0.1",
     port=2881,
@@ -26,6 +44,8 @@ admin = pyseekdb.AdminClient(
     user="root",
     password=""  # Can be retrieved from SEEKDB_PASSWORD environment variable
 )
+admin.create_database("demo")
+admin.close()
 ```
 
 

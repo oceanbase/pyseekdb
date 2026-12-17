@@ -4,22 +4,47 @@ The `Client` class provides a unified interface for connecting to seekdb in diff
 
 ## 1.1 Embedded seekdb Client
 
-Connect to a local embedded seekdb instance:
+`Client` connects to an existing database; it does not create one. A fresh
+embedded store includes the `test` database but not `demo`, so create any other
+database with `AdminClient` before connecting to it:
 
 ```python
 import pyseekdb
 
-# Create embedded client with explicit path
+# Create `demo` before the collection client connects to it.
+admin = pyseekdb.AdminClient(path="./seekdb.db")
+admin.create_database("demo")
+admin.close()
+```
+
+Create an embedded client with an explicit path:
+
+```python
+import pyseekdb
+
 client = pyseekdb.Client(
-    path="./seekdb",      # Path to seekdb data directory
-    database="demo"        # Database name
+    path="./seekdb.db",    # Path to seekdb data directory
+    database="demo"        # Existing database name
 )
 
-# Create embedded client with default path (current working directory)
-# If path is not provided, uses seekdb.db in the current process working directory
+# ... use the client ...
+
+client.close()
+```
+
+Or omit `path` to use `./seekdb.db` in the current working directory. Create
+`demo` in that store first, as shown above:
+
+```python
+import pyseekdb
+
 client = pyseekdb.Client(
-    database="demo"        # Database name (path defaults to current working directory/seekdb.db)
+    database="demo"        # Existing database name (path defaults to current working directory/seekdb.db)
 )
+
+# ... use the client ...
+
+client.close()
 ```
 
 ## 1.2 Remote Server Client
@@ -65,6 +90,9 @@ client = pyseekdb.Client(
     # password parameter omitted - will use SEEKDB_PASSWORD from environment
 )
 ```
+
+**Note:** The `demo` database in these remote examples must already exist on the
+server. Create it on the server or with `AdminClient` before connecting.
 
 ## 1.3 Client Methods and Properties
 

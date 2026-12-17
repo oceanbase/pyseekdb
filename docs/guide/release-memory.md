@@ -5,7 +5,7 @@ After a batch of inserts or updates, the embedded engine keeps those writes in m
 ```python
 import pyseekdb
 
-client = pyseekdb.Client(path="./seekdb.db", database="demo")
+client = pyseekdb.Client(path="./seekdb.db", database="test")
 collection = client.get_or_create_collection(
     name="docs",
     configuration=pyseekdb.HNSWConfiguration(dimension=4),
