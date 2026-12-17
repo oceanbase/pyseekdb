@@ -5,6 +5,7 @@ Available when ``pylibseekdb`` is installed.
 
 import logging
 import os
+import re
 import threading
 from collections.abc import Sequence
 from typing import Any
@@ -32,6 +33,85 @@ except ModuleNotFoundError as exc:
 _PYLIBSEEKDB_AVAILABLE = seekdb is not None
 
 logger = logging.getLogger(__name__)
+
+
+# Released pylibseekdb builds only report the server error code inside the
+# message, e.g. "Table 'test.t' doesn't exist failed: code=1146".
+_NATIVE_ERROR_CODE_SUFFIX = re.compile(r"\s*failed: code=(-?\d+)\s*$")
+
+
+def _is_native_binding_error(exc: BaseException) -> bool:
+    """Return whether ``exc`` is an exception raised by the native embedded binding."""
+    binding_types = tuple(
+        candidate
+        for name in ("SeekdbError", "Error")
+        if isinstance((candidate := getattr(seekdb, name, None)), type) and issubclass(candidate, BaseException)
+    )
+    if binding_types:
+        return isinstance(exc, binding_types)
+    exc_type = type(exc)
+    exc_module = exc_type.__module__
+    if exc_module in ("seekdb", "pylibseekdb") or exc_module.startswith(("seekdb.", "pylibseekdb.")):
+        return True
+    return exc_type.__name__ == "SeekdbError"
+
+
+def _native_error_code(exc: BaseException) -> int | None:
+    """Return the server error code carried by a native embedded binding error."""
+    if not _is_native_binding_error(exc):
+        return None
+    for attr in ("errno", "code"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    if exc.args and isinstance(exc.args[0], int) and not isinstance(exc.args[0], bool):
+        return exc.args[0]
+    match = _NATIVE_ERROR_CODE_SUFFIX.search(str(exc))
+    return int(match.group(1)) if match else None
+
+
+def _native_error_message(exc: BaseException) -> str:
+    """Return the server message without the binding's ``failed: code=N`` suffix."""
+    msg = getattr(exc, "msg", None)
+    if isinstance(msg, str) and msg:
+        return msg
+    if len(exc.args) >= 2 and isinstance(exc.args[1], str):
+        return exc.args[1]
+    return _NATIVE_ERROR_CODE_SUFFIX.sub("", str(exc))
+
+
+def _to_pymysql_error(exc: Exception) -> pymysql.err.MySQLError | None:
+    """Map a native binding error with a MySQL error code to the PyMySQL exception class.
+
+    The PyMySQL backend and RemoteServerClient already raise PyMySQL errors.
+    Doing the same across native execution paths lets DB-API consumers (for
+    example SQLAlchemy's MySQL dialect probing a missing table with
+    ``DESCRIBE``) and collection read/write operations see consistent PyMySQL
+    exceptions instead of an unrecognized ``SeekdbError``. Non-binding
+    exceptions and binding errors without a positive server error code are left
+    unchanged.
+    """
+    if isinstance(exc, pymysql.err.MySQLError) or not _is_native_binding_error(exc):
+        return None
+    code = _native_error_code(exc)
+    if code is None or code <= 0:
+        return None
+    # Same class selection as pymysql.err.raise_mysql_exception().
+    error_class = pymysql.err.error_map.get(code)
+    if error_class is None:
+        error_class = pymysql.err.InternalError if code < 1000 else pymysql.err.OperationalError
+    return error_class(code, _native_error_message(exc))
+
+
+def _call_native(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Invoke a native embedded operation and translate binding errors to PyMySQL errors."""
+    try:
+        return fn(*args, **kwargs)
+    except Exception as exc:
+        translated = _to_pymysql_error(exc)
+        if translated is None:
+            raise
+        raise translated from exc
 
 
 class _NativeEmbeddedBackend:
@@ -214,6 +294,12 @@ class SeekdbEmbeddedClient(BaseClient):
         """Use DB-API cursor contexts for PyMySQL, not for the legacy native cursor."""
         return self._backend.supports_dbapi_cursor
 
+    def _execute(self, sql: str) -> Any:
+        """Execute SQL and translate native binding errors to PyMySQL errors."""
+        if self._backend.supports_dbapi_cursor:
+            return super()._execute(sql)
+        return _call_native(super()._execute, sql)
+
     def _execute_query_with_cursor(  # noqa: C901
         self, conn: Any, sql: str, params: list[Any], use_context_manager: bool = True
     ) -> list[dict[str, Any]]:
@@ -238,7 +324,7 @@ class SeekdbEmbeddedClient(BaseClient):
 
         cursor = conn.cursor()
         try:
-            cursor.execute(embedded_sql)
+            _call_native(cursor.execute, embedded_sql)
 
             # Check if this is a query statement (SELECT, SHOW, DESCRIBE, DESC)
             # Only query statements return result sets that need fetchall()
@@ -249,7 +335,7 @@ class SeekdbEmbeddedClient(BaseClient):
                 return []
 
             # For query statements, fetch results
-            rows = cursor.fetchall()
+            rows = _call_native(cursor.fetchall)
 
             # pyseekdb.Cursor doesn't have description, extract column names from SQL
             cursor_description = getattr(cursor, "description", None)
